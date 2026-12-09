@@ -22,6 +22,8 @@ import { formatBytes } from "../../lib/bytes";
 import { formatApiErrorMessage } from "../../lib/error-message";
 import { readPageSize, savePageSize } from "../../lib/page-size";
 import { formatDateTime, formatGoDuration, formatRelativeTime } from "../../lib/time";
+import { getTrafficSummary, TRAFFIC_SUMMARY_RANGE_OPTIONS } from "../dashboard/api";
+import type { SubscriptionTrafficSummary, TrafficSummaryRangeKey } from "../dashboard/types";
 import {
   cleanupSubscriptionCircuitOpenNodes,
   createSubscription,
@@ -262,6 +264,7 @@ function normalizeSubmitUpdateInterval(sourceType: SubscriptionSourceType, raw: 
 export function SubscriptionPage() {
   const { t } = useI18n();
   const [enabledFilter, setEnabledFilter] = useState<EnabledFilter>("all");
+  const [trafficRange, setTrafficRange] = useState<TrafficSummaryRangeKey>("24h");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState<number>(() => readPageSize("subscriptions", PAGE_SIZE_OPTIONS, 50));
@@ -300,6 +303,21 @@ export function SubscriptionPage() {
     refetchInterval: 30_000,
     placeholderData: (prev) => prev,
   });
+
+  const trafficSummaryQuery = useQuery({
+    queryKey: ["metrics-traffic-summary", trafficRange],
+    queryFn: () => getTrafficSummary(trafficRange),
+    refetchInterval: 30_000,
+    placeholderData: (prev) => prev,
+  });
+
+  const subscriptionTrafficMap = useMemo(() => {
+    const map = new Map<string, SubscriptionTrafficSummary>();
+    for (const item of trafficSummaryQuery.data?.subscriptions ?? []) {
+      map.set(item.subscription_id, item);
+    }
+    return map;
+  }, [trafficSummaryQuery.data]);
 
   const subscriptions = subscriptionsQuery.data?.items ?? EMPTY_SUBSCRIPTIONS;
   const totalSubscriptions = subscriptionsQuery.data?.total ?? 0;
@@ -725,6 +743,27 @@ export function SubscriptionPage() {
         cell: (info) => <SubscriptionQuotaCell userinfo={info.row.original.userinfo} />,
       }),
       col.display({
+        id: "resin_traffic",
+        header: t("Resin 流量"),
+        cell: (info) => {
+          const stats = subscriptionTrafficMap.get(info.row.original.id);
+          if (!stats || stats.total_bytes <= 0) {
+            return <span className="muted">0 B</span>;
+          }
+          return (
+            <div
+              className="sub-traffic-cell"
+              title={`${t("下载")}：${formatBytes(stats.ingress_bytes)}\n${t("上传")}：${formatBytes(stats.egress_bytes)}`}
+            >
+              <span className="sub-traffic-total">{formatBytes(stats.total_bytes)}</span>
+              <span className="sub-traffic-dir">
+                ↓{formatBytes(stats.ingress_bytes)} · ↑{formatBytes(stats.egress_bytes)}
+              </span>
+            </div>
+          );
+        },
+      }),
+      col.display({
         id: "status",
         header: t("刷新状态"),
         cell: (info) => {
@@ -833,6 +872,7 @@ export function SubscriptionPage() {
       isEnabledTogglePending,
       isRefreshPending,
       openDrawer,
+      subscriptionTrafficMap,
       t,
     ]
   );
@@ -854,7 +894,21 @@ export function SubscriptionPage() {
             <h3>{t("订阅列表")}</h3>
             <p>{t("共 {{count}} 个订阅", { count: totalSubscriptions })}</p>
           </div>
-          <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+          <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+            <label className="subscription-inline-filter" htmlFor="sub-traffic-range" style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <span className="muted" style={{ fontSize: 12, whiteSpace: "nowrap" }}>{t("流量周期")}</span>
+              <Select
+                id="sub-traffic-range"
+                value={trafficRange}
+                onChange={(event) => setTrafficRange(event.target.value as TrafficSummaryRangeKey)}
+              >
+                {TRAFFIC_SUMMARY_RANGE_OPTIONS.map((item) => (
+                  <option key={item.key} value={item.key}>
+                    {t(item.label)}
+                  </option>
+                ))}
+              </Select>
+            </label>
             <label className="subscription-inline-filter" htmlFor="sub-status-filter" style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Filter size={16} />
               <Select
@@ -990,6 +1044,16 @@ export function SubscriptionPage() {
                   <div>
                     <span>{t("上次更新")}</span>
                     <p>{formatDateTime(selectedSubscription.last_updated || "")}</p>
+                  </div>
+                  <div>
+                    <span>{t("Resin 流量")}</span>
+                    <p>
+                      {(() => {
+                        const st = subscriptionTrafficMap.get(selectedSubscription.id);
+                        if (!st || st.total_bytes <= 0) return "0 B";
+                        return `${formatBytes(st.total_bytes)} (↓${formatBytes(st.ingress_bytes)} / ↑${formatBytes(st.egress_bytes)})`;
+                      })()}
+                    </p>
                   </div>
                   {selectedSubscription.userinfo ? (
                     <>
